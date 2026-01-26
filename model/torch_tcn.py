@@ -59,14 +59,27 @@ class TemporalBlock(nn.Module):
     
 
 class Generator(nn.Module):
-    """Generator: 3 to 1 Causal temporal convolutional network with skip connections.
+    """Generator: nz to 1 Causal temporal convolutional network with skip connections.
        This network uses 1D convolutions in order to model multiple timeseries co-dependency.
+       
+    Args:
+        nz (int): Number of input noise channels. Default: 3
+        hidden_channels (int): Number of hidden channels in TCN blocks. Default: 80
+        dilations (list): List of dilation factors for temporal blocks. Default: [1, 2, 4, 8, 16, 32]
+                         Receptive field = 1 + 2 * sum(dilations)
     """ 
-    def __init__(self):
+    def __init__(self, nz=3, hidden_channels=80, dilations=None):
         super(Generator, self).__init__()
-        self.tcn = nn.ModuleList([TemporalBlock(3, 80, kernel_size=1, stride=1, dilation=1, padding=0),
-                                 *[TemporalBlock(80, 80, kernel_size=2, stride=1, dilation=i, padding=i) for i in [1, 2, 4, 8, 16, 32]]])
-        self.last = nn.Conv1d(80, 1, kernel_size=1, stride=1, dilation=1)
+        if dilations is None:
+            dilations = [1, 2, 4, 8, 16, 32]  # Default: receptive field = 127
+        self.nz = nz
+        self.hidden_channels = hidden_channels
+        self.dilations = dilations
+        self.receptive_field = 1 + 2 * sum(dilations)
+        
+        self.tcn = nn.ModuleList([TemporalBlock(nz, hidden_channels, kernel_size=1, stride=1, dilation=1, padding=0),
+                                 *[TemporalBlock(hidden_channels, hidden_channels, kernel_size=2, stride=1, dilation=i, padding=i) for i in dilations]])
+        self.last = nn.Conv1d(hidden_channels, 1, kernel_size=1, stride=1, dilation=1)
 
     def forward(self, x):
         skip_layers = []
@@ -78,14 +91,25 @@ class Generator(nn.Module):
 
 
 class Discriminator(nn.Module):
-    """Discrimnator: 1 to 1 Causal temporal convolutional network with skip connections.
+    """Discriminator: 1 to 1 Causal temporal convolutional network with skip connections.
        This network uses 1D convolutions in order to model multiple timeseries co-dependency.
+       
+    Args:
+        seq_len (int): Sequence length of input time series
+        hidden_channels (int): Number of hidden channels in TCN blocks. Default: 80
+        dilations (list): List of dilation factors for temporal blocks. Default: [1, 2, 4, 8, 16, 32]
     """ 
-    def __init__(self, seq_len):
+    def __init__(self, seq_len, hidden_channels=80, dilations=None):
         super(Discriminator, self).__init__()
-        self.tcn = nn.ModuleList([TemporalBlock(1, 80, kernel_size=1, stride=1, dilation=1, padding=0),
-                                 *[TemporalBlock(80, 80, kernel_size=2, stride=1, dilation=i, padding=i) for i in [1, 2, 4, 8, 16, 32]]])
-        self.last = nn.Conv1d(80, 1, kernel_size=1, dilation=1)
+        if dilations is None:
+            dilations = [1, 2, 4, 8, 16, 32]  # Default: receptive field = 127
+        self.seq_len = seq_len
+        self.hidden_channels = hidden_channels
+        self.dilations = dilations
+        
+        self.tcn = nn.ModuleList([TemporalBlock(1, hidden_channels, kernel_size=1, stride=1, dilation=1, padding=0),
+                                 *[TemporalBlock(hidden_channels, hidden_channels, kernel_size=2, stride=1, dilation=i, padding=i) for i in dilations]])
+        self.last = nn.Conv1d(hidden_channels, 1, kernel_size=1, dilation=1)
         self.to_prob = nn.Sequential(nn.Linear(seq_len, 1), nn.Sigmoid())
 
     def forward(self, x):
