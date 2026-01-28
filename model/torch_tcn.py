@@ -122,33 +122,110 @@ class Discriminator(nn.Module):
 
 
 class GAN:
-    def __init__(self, generator, discriminator) -> None:
+    def __init__(self, generator, discriminator, lambda_gp=10, n_critic=5) -> None:
         self.generator = generator
         self.discriminator = discriminator
-        self.disc_optimizer = optim.Adam(self.discriminator.parameters(), lr=6e-5, betas=(.0, 0.9), eps=1e-08)
-        self.gen_optimizer = optim.Adam(self.generator.parameters(), lr=1.8e-4, betas=(.0, 0.9), eps=1e-08) 
+        self.lambda_gp = lambda_gp  # Gradient penalty coefficient
+        self.n_critic = n_critic    # Train discriminator n times per generator update
+        
+        # Use different betas for WGAN-GP (paper recommends betas=(0.0, 0.9))
+        self.disc_optimizer = optim.Adam(self.discriminator.parameters(), lr=1e-4, betas=(0.0, 0.9), eps=1e-08)
+        self.gen_optimizer = optim.Adam(self.generator.parameters(), lr=1e-4, betas=(0.0, 0.9), eps=1e-08)
+        
+        # Loss history for tracking training progress
+        self.disc_losses = []
+        self.gen_losses = []
+        self.epoch_disc_losses = []
+        self.epoch_gen_losses = []
 
+    def gradient_penalty(self, real, fake, device):
+        """Compute gradient penalty for WGAN-GP"""
+        batch_size = real.size(0)
+        epsilon = torch.rand(batch_size, 1, 1, device=device)
+        epsilon = epsilon.expand_as(real)
+        
+        interpolated = epsilon * real + (1 - epsilon) * fake
+        interpolated.requires_grad_(True)
+        
+        prob_interpolated = self.discriminator(interpolated)
+        
+        gradients = torch.autograd.grad(
+            outputs=prob_interpolated,
+            inputs=interpolated,
+            grad_outputs=torch.ones_like(prob_interpolated),
+            create_graph=True,
+            retain_graph=True
+        )[0]
+        
+        gradients = gradients.view(batch_size, -1)
+        gradient_norm = gradients.norm(2, dim=1)
+        gradient_penalty = torch.mean((gradient_norm - 1) ** 2)
+        
+        return gradient_penalty
 
     def train(self, dataloader, nz, num_epochs, clip, device, generator_path):
+        # Note: 'clip' parameter is ignored when using gradient penalty (WGAN-GP)
         t = tqdm(range(num_epochs))
+        
         for epoch in t:
+            batch_disc_losses = []
+            batch_gen_losses = []
+            
             for idx, data in enumerate(dataloader, 0):
-
-                self.discriminator.zero_grad()
                 real = data.to(device)
-                noise = torch.randn(real.size(0), nz, real.size(2), device=device)
+                batch_size = real.size(0)
+                
+                # ============ Train Discriminator ============
+                self.discriminator.zero_grad()
+                
+                # Generate fake data
+                noise = torch.randn(batch_size, nz, real.size(2), device=device)
                 fake = self.generator(noise).detach()
-                disc_loss = -torch.mean(self.discriminator(real)) + torch.mean(self.discriminator(fake))
+                
+                # Compute critic scores
+                real_validity = self.discriminator(real)
+                fake_validity = self.discriminator(fake)
+                
+                # Compute gradient penalty
+                gp = self.gradient_penalty(real, fake, device)
+                
+                # WGAN-GP loss: maximize E[D(real)] - E[D(fake)] - lambda * GP
+                disc_loss = -torch.mean(real_validity) + torch.mean(fake_validity) + self.lambda_gp * gp
                 disc_loss.backward()
                 self.disc_optimizer.step()
-
-                for dp in self.discriminator.parameters():
-                    dp.data.clamp_(-clip, clip)
+                
+                batch_disc_losses.append(disc_loss.item())
+                self.disc_losses.append(disc_loss.item())
         
-                if idx % 5 == 0:
+                # ============ Train Generator every n_critic steps ============
+                if idx % self.n_critic == 0:
                     self.generator.zero_grad()
-                    gen_loss = -torch.mean(self.discriminator(self.generator(noise)))
+                    
+                    # Generate new fake samples
+                    noise = torch.randn(batch_size, nz, real.size(2), device=device)
+                    fake = self.generator(noise)
+                    
+                    # Generator wants to maximize D(fake) = minimize -D(fake)
+                    gen_loss = -torch.mean(self.discriminator(fake))
                     gen_loss.backward()
                     self.gen_optimizer.step()
-            t.set_description('Discriminator Loss: %.8f Generator Loss: %.8f' % (disc_loss.item(), gen_loss.item()))
+                    
+                    batch_gen_losses.append(gen_loss.item())
+                    self.gen_losses.append(gen_loss.item())
+            
+            # Store epoch-level average losses
+            epoch_disc_avg = sum(batch_disc_losses) / len(batch_disc_losses)
+            epoch_gen_avg = sum(batch_gen_losses) / len(batch_gen_losses) if batch_gen_losses else 0
+            self.epoch_disc_losses.append(epoch_disc_avg)
+            self.epoch_gen_losses.append(epoch_gen_avg)
+            
+            t.set_description(f'Epoch {epoch+1}/{num_epochs} | D: {epoch_disc_avg:.4f} | G: {epoch_gen_avg:.4f}')
             torch.save(self.generator, f'{generator_path}trained_generator_epoch_{epoch}.pth')
+        
+        print(f'\n{"="*50}')
+        print(f'Training Complete!')
+        print(f'Final D Loss: {self.epoch_disc_losses[-1]:.6f}')
+        print(f'Final G Loss: {self.epoch_gen_losses[-1]:.6f}')
+        print(f'{"="*50}')
+        
+        return self.epoch_disc_losses, self.epoch_gen_losses

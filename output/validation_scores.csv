@@ -1,0 +1,10 @@
+Metric,Score
+Distribution Similarity,97.17381835187227
+Volatility Match,99.79337309026614
+Fat Tails (Kurtosis),93.38396246767775
+Volatility Clustering,14.722318330227836
+Return Independence,47.334842407501874
+VaR Accuracy (5%),96.41549287110952
+Skewness Match,87.5360297972933
+Wasserstein Distance,80.46649574844626
+OVERALL,77.10329163304937
